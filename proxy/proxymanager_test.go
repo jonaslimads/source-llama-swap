@@ -410,6 +410,112 @@ models:
 	assert.False(t, exists, "model2 should not have llamaswap_meta")
 }
 
+func TestProxyManager_ListModelsHandler_MetadataPromotedFields(t *testing.T) {
+	configYaml := `
+models:
+  qwen_3_6_35b:
+    cmd: /path/to/server -p ${PORT}
+    name: "Qwen3.6-35B"
+    metadata:
+      capabilities:
+        - chat
+        - completion
+        - tools
+      endpoint_type: chat-completion
+      context_length: 131072
+      native_context_length: 262144
+      max_context_length: 1010000
+      modality: text
+      family: qwen3.6
+      architecture: moe
+      parameters: "35b"
+      active_parameters: "3b"
+      backend: llamacpp
+      served_with_mmproj: false
+      custom_field: should_not_appear_top_level
+  model_no_metadata:
+    cmd: /path/to/server -p ${PORT}
+  model_partial_metadata:
+    cmd: /path/to/server -p ${PORT}
+    metadata:
+      capabilities:
+        - chat
+`
+	processedConfig, err := config.LoadConfigFromReader(strings.NewReader(configYaml))
+	assert.NoError(t, err)
+
+	proxy := New(processedConfig)
+
+	req := httptest.NewRequest("GET", "/v1/models", nil)
+	w := CreateTestResponseRecorder()
+	proxy.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var response struct {
+		Data []map[string]any `json:"data"`
+	}
+
+	err = json.Unmarshal(w.Body.Bytes(), &response)
+	assert.NoError(t, err)
+
+	// Find models in response
+	var fullMetaModel, noMetaModel, partialMetaModel map[string]any
+	for _, model := range response.Data {
+		if model["id"] == "qwen_3_6_35b" {
+			fullMetaModel = model
+		} else if model["id"] == "model_no_metadata" {
+			noMetaModel = model
+		} else if model["id"] == "model_partial_metadata" {
+			partialMetaModel = model
+		}
+	}
+
+	// Verify full metadata model has promoted fields at top level
+	assert.NotNil(t, fullMetaModel)
+	assert.Equal(t, "chat-completion", fullMetaModel["endpoint_type"])
+	// JSON unmarshals numbers as float64
+	assert.Equal(t, float64(131072), fullMetaModel["context_length"])
+	assert.Equal(t, float64(262144), fullMetaModel["native_context_length"])
+	assert.Equal(t, float64(1010000), fullMetaModel["max_context_length"])
+	assert.Equal(t, "text", fullMetaModel["modality"])
+	assert.Equal(t, "qwen3.6", fullMetaModel["family"])
+	assert.Equal(t, "moe", fullMetaModel["architecture"])
+	assert.Equal(t, "35b", fullMetaModel["parameters"])
+	assert.Equal(t, "3b", fullMetaModel["active_parameters"])
+	assert.Equal(t, "llamacpp", fullMetaModel["backend"])
+	assert.Equal(t, false, fullMetaModel["served_with_mmproj"])
+
+	// Verify capabilities is a slice at top level
+	capabilities, ok := fullMetaModel["capabilities"].([]any)
+	assert.True(t, ok, "capabilities should be a slice at top level")
+	assert.Len(t, capabilities, 3)
+
+	// Verify meta.llamaswap still contains all fields including custom ones
+	meta, ok := fullMetaModel["meta"].(map[string]any)
+	assert.True(t, ok)
+	lsmeta := meta["llamaswap"].(map[string]any)
+	assert.Equal(t, "should_not_appear_top_level", lsmeta["custom_field"])
+
+	// Verify custom_field does NOT appear at top level
+	_, customExists := fullMetaModel["custom_field"]
+	assert.False(t, customExists, "custom_field should NOT be promoted to top level")
+
+	// Verify model without metadata has no top-level metadata fields
+	assert.NotNil(t, noMetaModel)
+	_, hasMeta := noMetaModel["meta"]
+	assert.False(t, hasMeta, "model without metadata should not have meta key")
+	_, hasEndpoint := noMetaModel["endpoint_type"]
+	assert.False(t, hasEndpoint, "model without metadata should not have endpoint_type")
+
+	// Verify partial metadata model only promotes what's present
+	assert.NotNil(t, partialMetaModel)
+	_, hasCapabilities := partialMetaModel["capabilities"]
+	assert.True(t, hasCapabilities, "model with partial metadata should have capabilities promoted")
+	_, hasContextLen := partialMetaModel["context_length"]
+	assert.False(t, hasContextLen, "model without context_length should not have it promoted (got: %v)", partialMetaModel["context_length"])
+}
+
 func TestProxyManager_ListModelsHandler_SortedByID(t *testing.T) {
 	// Intentionally add models in non-sorted order and with an unlisted model
 	cfg := testConfigFromYAML(t, `

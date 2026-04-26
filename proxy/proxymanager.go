@@ -533,6 +533,34 @@ func (pm *ProxyManager) swapProcessGroup(realModelName string) (*ProcessGroup, e
 	return processGroup, nil
 }
 
+// promoteMetadataFields copies a safe allowlist of metadata fields
+// from the nested metadata map to the top-level record.
+// This makes fields like capabilities, endpoint_type, etc.
+// immediately accessible without drilling into meta.llamaswap.
+func promoteMetadataFields(record gin.H, metadata map[string]any) {
+	promotedFields := []string{
+		"capabilities",
+		"endpoint_type",
+		"context_length",
+		"native_context_length",
+		"max_context_length",
+		"modality",
+		"modalities",
+		"family",
+		"architecture",
+		"backend",
+		"parameters",
+		"active_parameters",
+		"served_with_mmproj",
+	}
+
+	for _, field := range promotedFields {
+		if value, ok := metadata[field]; ok {
+			record[field] = value
+		}
+	}
+}
+
 func (pm *ProxyManager) listModelsHandler(c *gin.Context) {
 	data := make([]gin.H, 0, len(pm.config.Models))
 	createdTime := time.Now().Unix()
@@ -557,6 +585,7 @@ func (pm *ProxyManager) listModelsHandler(c *gin.Context) {
 			record["meta"] = gin.H{
 				"llamaswap": modelConfig.Metadata,
 			}
+			promoteMetadataFields(record, modelConfig.Metadata)
 		}
 		return record
 	}
